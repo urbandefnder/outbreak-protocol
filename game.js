@@ -486,13 +486,39 @@ function update(dt) {
 // ---------------- rendering (sprite art) ----------------
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 let TS = 30, OX = 0, OY = 0, DPR = 1;
+// ---- camera (zoom + pan). TS/OX/OY are the live world->screen transform; everything draws through px()/py().
+const CAM = { min: 1, max: 3, z: 1, baseTS: 30, VW: 0, VH: 0, anim: null };
+function clampCam() {   // keep the map covering the view when zoomed; centered when smaller than the view
+  TS = CAM.baseTS * CAM.z; const mw = TS * W, mh = TS * H;
+  OX = mw <= CAM.VW ? (CAM.VW - mw) / 2 : Math.min(0, Math.max(CAM.VW - mw, OX));
+  OY = mh <= CAM.VH ? (CAM.VH - mh) / 2 : Math.min(0, Math.max(CAM.VH - mh, OY));
+}
+function zoomAt(z, sx, sy) {   // zoom to z keeping the world point under screen (sx,sy) [view px] fixed
+  z = Math.max(CAM.min, Math.min(CAM.max, z));
+  const wx = (sx - OX) / TS, wy = (sy - OY) / TS; CAM.z = z; TS = CAM.baseTS * z; OX = sx - wx * TS; OY = sy - wy * TS; clampCam();
+}
+function camTarget(z, sx, sy) {   // smooth animated zoom (buttons / double-tap)
+  z = Math.max(CAM.min, Math.min(CAM.max, z));
+  const wx = (sx - OX) / TS, wy = (sy - OY) / TS, nTS = CAM.baseTS * z;
+  const to = { z, OX: sx - wx * nTS, OY: sy - wy * nTS };
+  CAM.anim = { t0: performance.now(), dur: 160, from: { z: CAM.z, OX, OY }, to };
+}
+function stepCam(now) {
+  const a = CAM.anim; if (!a) return;
+  let k = Math.min(1, (now - a.t0) / a.dur); k = 1 - Math.pow(1 - k, 3);
+  CAM.z = a.from.z + (a.to.z - a.from.z) * k; OX = a.from.OX + (a.to.OX - a.from.OX) * k; OY = a.from.OY + (a.to.OY - a.from.OY) * k; clampCam();
+  if (now - a.t0 >= a.dur) CAM.anim = null;
+}
 function resize() {
   const v = document.getElementById('view');
-  DPR = window.devicePixelRatio || 1;
+  DPR = Math.min(3, window.devicePixelRatio || 1);
   const w = v.clientWidth, h = v.clientHeight;
-  cv.width = w * DPR; cv.height = h * DPR; cv.style.width = w + 'px'; cv.style.height = h + 'px';
-  TS = Math.floor(Math.min(w / W, h / H)); OX = Math.floor((w - TS * W) / 2); OY = Math.floor((h - TS * H) / 2);
-  bgCache = null;
+  const keep = CAM.VW && TS ? { x: (CAM.VW / 2 - OX) / TS, y: (CAM.VH / 2 - OY) / TS } : null;   // world point at view center
+  cv.width = Math.round(w * DPR); cv.height = Math.round(h * DPR); cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  CAM.VW = w; CAM.VH = h; CAM.anim = null;
+  CAM.baseTS = Math.max(1, Math.floor(Math.min(w / W, h / H)));
+  TS = CAM.baseTS * CAM.z; if (keep) { OX = w / 2 - keep.x * TS; OY = h / 2 - keep.y * TS; }
+  clampCam(); bgCache = null; bgCam = null;
 }
 const COL = { slate: '#1b2430', orange: '#ff7a1a', blue: '#2e9bff', cyan: '#6fe3ff', yellow: '#ffd23f' };
 const px = x => OX + x * TS, py = y => OY + y * TS;
@@ -509,7 +535,7 @@ const HEADS = { sentry: 1, cryo: 1, incinerator: 1, railgun: 1 };   // rotating 
 const DECOR = ['rock0', 'rock1', 'rock2', 'rock3', 'decal0', 'decal1', 'decal2', 'decal3', 'decal4', 'decal5'];
 let ART = {};   // assets/art.json: walk-frame counts
 const IMG = {}, DARK = {}, WHITE = {};
-let artReady = false, bgCache = null;
+let artReady = false, bgCache = null, bgKey = '', bgCam = null, lastWheel = 0;
 function tinted(img, style, op) {
   const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
   const x = c.getContext('2d'); x.drawImage(img, 0, 0); x.globalCompositeOperation = 'source-atop'; x.fillStyle = style; x.fillRect(0, 0, c.width, c.height);
@@ -568,8 +594,11 @@ function sprite(name, cx, cy, flip, variant, alpha, rot, frame, nFrames) {
 function glow(x, y, r, inner, outer) { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, inner); g.addColorStop(1, outer); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  if (!bgCache) buildBg();
-  ctx.drawImage(bgCache, 0, 0, cv.width / DPR, cv.height / DPR);
+  const key = TS + ',' + OX + ',' + OY + ',' + cv.width, busy = pinch || (down && down.pan) || CAM.anim || performance.now() - lastWheel < 150;
+  if (!bgCache || (bgKey !== key && !(busy && bgCam))) { buildBg(); bgKey = key; bgCam = { TS, OX, OY }; }
+  if (bgKey === key || !bgCam) ctx.drawImage(bgCache, 0, 0, cv.width / DPR, cv.height / DPR);
+  else { const k = TS / bgCam.TS; ctx.fillStyle = '#120d0b'; ctx.fillRect(0, 0, cv.width / DPR, cv.height / DPR);   // mid-gesture: reuse the last background, scaled; re-render crisp once settled
+    ctx.drawImage(bgCache, OX - bgCam.OX * k, OY - bgCam.OY * k, cv.width / DPR * k, cv.height / DPR * k); }
   // decals (splats) under everything
   G.fx.forEach(f => { if (f.kind !== 'splat') return; ctx.globalAlpha = Math.min(1, f.t / 2) * 0.85;
     if (IMG.fx_blood && f.color.startsWith('rgba(95')) { if (f.rot === undefined) f.rot = Math.random() * 6.28; const sz = f.blobs.length > 6 ? 1.8 : f.blobs[0][2] > 0.25 ? 1.3 : 0.9; SPR.fx_blood.w = sz; sprite('fx_blood', px(f.x), py(f.y), false, null, Math.min(1, f.t / 2) * 0.8, f.rot); ctx.globalAlpha = 1; return; }
@@ -756,6 +785,7 @@ function showConfirm() {
   const el = $('confirm'); el.style.display = 'flex';
   const vw = cv.width / DPR; const gx = px(ghost.c + 0.5), gy = py(ghost.r);
   let top = gy - 58; if (top < 4) top = py(ghost.r + (CONFIG.structures[ghost.type].h || 1)) + 6;
+  top = Math.max(4, Math.min(top, cv.height / DPR - 54));   // stay on screen when zoomed
   el.style.left = Math.min(Math.max(gx - 90, 4), vw - 184) + 'px'; el.style.top = top + 'px';
   $('btnOk').disabled = !ghost.v.ok; $('btnOk').style.opacity = ghost.v.ok ? 1 : 0.4;
 }
@@ -816,28 +846,57 @@ let down = null;
 const isTouch = e => e.pointerType === 'touch' || e.pointerType === 'pen';
 function toTile(e, offset) {
   const rect = cv.getBoundingClientRect();
-  const x = (e.clientX - rect.left - OX) / TS, y = (e.clientY - rect.top - OY) / TS - (offset ? 3 : 0);
+  const x = (e.clientX - rect.left - OX) / TS, y = (e.clientY - rect.top - OY) / TS - (offset ? 3 * CAM.baseTS / TS : 0);   // finger offset stays 3 base-tiles on screen at any zoom
   return { c: Math.floor(x), r: Math.floor(y), x, y };
 }
+const ptrs = new Map(); let pinch = null, lastTap = null, camGesture = false;
+const vpt = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const zoomed = () => CAM.z > 1.001;
+function endGesture() { if (camGesture && ptrs.size === 0) { camGesture = false; if (buildType && ghost) showConfirm(); } }
 cv.addEventListener('pointerdown', e => {
-  cv.setPointerCapture(e.pointerId);
-  down = { x: e.clientX, y: e.clientY, moved: false, touch: isTouch(e) };
+  cv.setPointerCapture(e.pointerId); CAM.anim = null;
+  ptrs.set(e.pointerId, vpt(e));
+  if (ptrs.size === 2) {   // pinch: abort any tap/drag in progress
+    const [a, b] = [...ptrs.values()], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    pinch = { d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), z0: CAM.z, wx: (m.x - OX) / TS, wy: (m.y - OY) / TS };
+    down = null; camGesture = true; hideConfirm(); lastTap = null; return;
+  }
+  if (ptrs.size > 2) return;
+  down = { x: e.clientX, y: e.clientY, moved: false, pan: false, OX0: OX, OY0: OY, touch: isTouch(e), t: performance.now() };
   if (buildType && down.touch) { hideConfirm(); }
 });
 cv.addEventListener('pointermove', e => {
+  if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, vpt(e));
+  if (pinch && ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const z = Math.max(CAM.min, Math.min(CAM.max, pinch.z0 * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0));
+    CAM.z = z; TS = CAM.baseTS * z; OX = m.x - pinch.wx * TS; OY = m.y - pinch.wy * TS; clampCam(); return;   // zoom around the pinch midpoint; midpoint drag pans too
+  }
   if (!down) { // mouse hover preview
+    if (isTouch(e)) return;
     const t = toTile(e, false); hoverTile = t;
     if (buildType && !isTouch(e) && $('confirm').style.display === 'none') setGhost(t.c, t.r);
     return;
   }
-  if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) down.moved = true;
+  if (!down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) { down.moved = true; if (zoomed()) { down.pan = true; camGesture = true; hideConfirm(); } }
+  if (down.pan) { OX = down.OX0 + (e.clientX - down.x); OY = down.OY0 + (e.clientY - down.y); clampCam(); return; }   // one-finger pan when zoomed in
   if (buildType && down.moved) { const t = toTile(e, down.touch); setGhost(t.c, t.r); }
   if (abilityMode) hoverTile = toTile(e, false);
 });
+function releasePtr(e) { ptrs.delete(e.pointerId); if (pinch && ptrs.size < 2) { pinch = null; down = null; } }
+cv.addEventListener('pointercancel', e => { releasePtr(e); down = null; endGesture(); });
 cv.addEventListener('pointerup', e => {
-  if (!down) return; const d = down; down = null;
+  releasePtr(e);
+  if (!down) { endGesture(); return; } const d = down; down = null;
+  if (d.pan) { endGesture(); return; }
   if (G.over) return;
   const t = toTile(e, false);
+  // double-tap: toggle 1x <-> 2x at the tapped point (not while placing a tower / aiming an ability)
+  const nowT = performance.now(), v0 = vpt(e);
+  if (!d.moved && !buildType && !abilityMode) {
+    if (lastTap && nowT - lastTap.t < 300 && Math.hypot(v0.x - lastTap.x, v0.y - lastTap.y) < 30) { lastTap = null; camTarget(zoomed() ? 1 : 2, v0.x, v0.y); return; }
+    lastTap = { t: nowT, x: v0.x, y: v0.y };
+  } else lastTap = null;
   if (buildType) {
     if (d.moved) { showConfirm(); return; }         // drag: ghost already above finger
     if (ghost && ghost.c === t.c && ghost.r === t.r && $('confirm').style.display !== 'none') { confirmGhost(); return; } // tap same tile = confirm
@@ -858,6 +917,16 @@ cv.addEventListener('pointerup', e => {
   const s = inB(t.c, t.r) && G.occ[idx(t.c, t.r)];
   if (s) showSheet(s); else hideSheet();
 });
+// mouse wheel / trackpad-pinch zoom
+cv.addEventListener('wheel', e => { e.preventDefault(); CAM.anim = null; lastWheel = performance.now(); const p = vpt(e); zoomAt(CAM.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), p.x, p.y); if (buildType && ghost) showConfirm(); }, { passive: false });
+// stop iOS Safari page-zoom gestures
+['gesturestart', 'gesturechange', 'gestureend'].forEach(n => document.addEventListener(n, e => e.preventDefault()));
+// on-screen zoom buttons
+// (fire on pointerdown so rapid repeated taps on + / − never get swallowed by the browser's click/double-tap handling)
+const zBtn = (id, f) => $(id).addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); f(); });
+zBtn('zIn', () => camTarget((CAM.anim ? CAM.anim.to.z : CAM.z) * 1.5, CAM.VW / 2, CAM.VH / 2));
+zBtn('zOut', () => camTarget((CAM.anim ? CAM.anim.to.z : CAM.z) / 1.5, CAM.VW / 2, CAM.VH / 2));
+zBtn('zFit', () => camTarget(1, CAM.VW / 2, CAM.VH / 2));
 function collectAt(t) {
   const hits = G.drops.filter(d => dist(d, t) < 0.9);
   if (!hits.length) return false;
@@ -900,11 +969,14 @@ function frame(now) {
   if (!titleOpen) acc += dt * G.speed;
   let n = 0; while (acc >= STEP && n < 2000) { update(STEP); acc -= STEP; n++; }
   hudT -= dt; if (hudT <= 0) { updateHUD(); refreshTray(); hudT = 0.15; }
+  stepCam(now);
+  if (ghost && $('confirm').style.display !== 'none') showConfirm();
   draw();
   requestAnimationFrame(frame);
 }
 window.addEventListener('resize', () => { resize(); });
+window.addEventListener('orientationchange', () => setTimeout(resize, 200));
 buildTray(); newGame(); resize(); loadArt();
 requestAnimationFrame(frame);
 // test/debug hooks
-window.OP = { MAP, wavePortals, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };
+window.OP = { get CAM() { return { z: CAM.z, TS, OX, OY, baseTS: CAM.baseTS }; }, MAP, wavePortals, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };
