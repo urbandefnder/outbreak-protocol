@@ -70,22 +70,20 @@ const CONFIG = {
   waveCount: w => Object.values(CONFIG.waves[w - 1]).reduce((a, b) => a + b, 0),
   // Per-map pacing overrides. The open field has ~2.5x shorter paths and pressure from every side,
   // so it pays more per wave clear. Gamma keeps pure GDD values.
-  mapTuning: { open: { rewardMult: 1.4 }, gamma: { rewardMult: 1.0 } },
+  mapTuning: { open: { rewardMult: 1.7 }, gamma: { rewardMult: 1.0 } },
   stars: [0.75, 0.40, 0],                  // §2.2
   samples: { base: 15, perWave: 2 },       // §9.2
 };
 
 // ---------------- map: Checkpoint Gamma ----------------
 const W = CONFIG.cols, H = CONFIG.rows;
-const T_OPEN = 0, T_WALL = 1, T_PORTAL = 2, T_HQ = 3, T_GOAL = 4;
+const T_OPEN = 0, T_WALL = 1, T_ENTRY = 2, T_HQ = 3, T_GOAL = 4;
 // ---- maps. Default 'open' (BioDefense-style, zombies from all sides). Alternate: ?map=gamma ----
 const MAPS = {
   open: {
     id: 'open', name: 'OPEN FIELD',
     hq: { c: 5, r: 9, w: 2, h: 2 },                 // HQ 2x2, slightly below center
-    portals: [ // edge tag: N/S/W/E
-      { c: 2, r: 0, e: 'N' }, { c: 9, r: 0, e: 'N' }, { c: 2, r: 17, e: 'S' }, { c: 9, r: 17, e: 'S' },
-      { c: 0, r: 4, e: 'W' }, { c: 0, r: 13, e: 'W' }, { c: 11, r: 4, e: 'E' }, { c: 11, r: 13, e: 'E' }],
+    // zombies walk in from ANY tile on the 1-tile border ring (unbuildable entry margin), from just off-screen
     rocks: [[3, 3], [8, 2], [1, 8], [10, 10], [3, 14], [8, 15], [6, 5], [5, 14]],
     // which edges spawn each wave (indicators pulse 3 s before)
     waveEdges: [['N'], ['S'], ['N', 'E'], ['W', 'S'], ['N', 'E', 'S'], ['W', 'N', 'E'], ['N', 'E', 'S', 'W'], ['S', 'W', 'N'], ['N', 'E', 'S', 'W'], ['N', 'E', 'S', 'W']],
@@ -94,14 +92,13 @@ const MAPS = {
   gamma: {
     id: 'gamma', name: 'CHECKPOINT GAMMA',
     hq: { c: 4, r: 17, w: 4, h: 1 }, goals: [{ c: 5, r: 16 }, { c: 6, r: 16 }],
-    portals: [{ c: 1, r: 0, e: 'N' }, { c: 10, r: 0, e: 'N' }],
+    entries: [{ c: 1, r: 0, e: 'N' }, { c: 2, r: 0, e: 'N' }, { c: 9, r: 0, e: 'N' }, { c: 10, r: 0, e: 'N' }],   // the two lane mouths
     block: { c: 4, r: 2, w: 4, h: 11 },
     waveEdges: null, hqDraw: { x: 6, y: 16.9, w: 4.6 },
     road: (c, r) => ((c === 1 || c === 2 || c === 9 || c === 10) && r <= 13) || (r >= 13 && r <= 16 && c >= 1 && c <= 10),
   },
 };
 const MAP = MAPS[new URLSearchParams(location.search).get('map')] || MAPS.open;
-const PORTALS = MAP.portals;
 const terrain = new Array(W * H).fill(T_OPEN);
 const hqT = MAP.hq;
 for (let r = hqT.r; r < hqT.r + hqT.h; r++) for (let c = hqT.c; c < hqT.c + hqT.w; c++) terrain[r * W + c] = T_HQ;
@@ -113,14 +110,21 @@ const GOALS = MAP.goals || (() => { const g = [];
   for (let r = hqT.r; r < hqT.r + hqT.h; r++) g.push({ c: hqT.c - 1, r }, { c: hqT.c + hqT.w, r });
   return g; })();
 const HQ_CENTER = { x: hqT.c + hqT.w / 2, y: hqT.r + hqT.h / 2 };
-PORTALS.forEach(p => terrain[p.r * W + p.c] = T_PORTAL);
+// ---- edge entry: zombies spawn ~1 tile outside the map and walk in. Open map: the whole border ring is the (unbuildable) entry margin.
+const ENTRY = MAP.entries || (() => { const o = [];
+  for (let c = 0; c < W; c++) o.push({ c, r: 0, e: 'N' }, { c, r: H - 1, e: 'S' });
+  for (let r = 1; r < H - 1; r++) o.push({ c: 0, r, e: 'W' }, { c: W - 1, r, e: 'E' });
+  return o; })().filter(p => terrain[p.r * W + p.c] === T_OPEN);
+ENTRY.forEach(p => terrain[p.r * W + p.c] = T_ENTRY);
+const ENTRY_BY_EDGE = {}; ENTRY.forEach(p => (ENTRY_BY_EDGE[p.e] = ENTRY_BY_EDGE[p.e] || []).push(p));
+const ALL_EDGES = ['N', 'E', 'S', 'W'].filter(e => ENTRY_BY_EDGE[e]);
 GOALS.forEach(g => terrain[g.r * W + g.c] = T_GOAL);
-function wavePortals(w) { // indices of portals active for wave w
-  if (!MAP.waveEdges) return PORTALS.map((_, i) => i);
-  const e = MAP.waveEdges[(w - 1) % MAP.waveEdges.length];
-  return PORTALS.map((p, i) => i).filter(i => e.includes(PORTALS[i].e));
+function waveEdges(w) { // edges zombies enter from in wave w
+  if (!MAP.waveEdges) return ALL_EDGES;
+  return MAP.waveEdges[(w - 1) % MAP.waveEdges.length].filter(e => ENTRY_BY_EDGE[e]);
 }
 const idx = (c, r) => r * W + c;
+const eIdx = e => idx(Math.max(0, Math.min(W - 1, Math.floor(e.x))), Math.max(0, Math.min(H - 1, Math.floor(e.y))));   // enemies may be up to ~1 tile off-grid while walking in
 const inB = (c, r) => c >= 0 && r >= 0 && c < W && r < H;
 
 // ---------------- state ----------------
@@ -194,6 +198,7 @@ function validate(type, c, r, free) {
   const fp = footprint(type, c, r);
   for (const t of fp) {
     if (!inB(t.c, t.r)) return { ok: false, reason: '⛔ Out of bounds' };
+    if (terrain[idx(t.c, t.r)] === T_ENTRY) return { ok: false, reason: '⛔ Zombie entry zone' };
     if (terrain[idx(t.c, t.r)] !== T_OPEN) return { ok: false, reason: '⛔ Can\'t build here' };
     if (G.occ[idx(t.c, t.r)]) return { ok: false, reason: '⛔ Tile occupied' };
   }
@@ -203,7 +208,7 @@ function validate(type, c, r, free) {
   for (const t of fp) if (enemyNear(t.c, t.r)) return { ok: false, reason: '☣ Enemy too close' };
   const set = new Set(fp.map(t => idx(t.c, t.r)));
   const d = bfs(i => G.occ[i] !== null || set.has(i));
-  for (const p of PORTALS) if (d[idx(p.c, p.r)] === INF) return { ok: false, reason: '🚧 Zombies need a path' };
+  for (const p of ENTRY) if (d[idx(p.c, p.r)] === INF) return { ok: false, reason: '🚧 Zombies need a path' };
   return { ok: true };
 }
 let nextId = 1;
@@ -211,7 +216,7 @@ function place(type, c, r, free, hpOverride) {
   const v = validate(type, c, r, free); if (!v.ok) { toast(v.reason); return null; }
   const def = CONFIG.structures[type];
   // cache each enemy's remaining path length before the obstruction appears (§3.2)
-  const before = G.enemies.map(e => field[idx(Math.floor(e.x), Math.floor(e.y))]);
+  const before = G.enemies.map(e => field[eIdx(e)]);
   const s = { id: nextId++, type, c, r, level: 1, seq: G.buildSeq++, invested: free ? 0 : def.cost,
     hp: hpOverride || def.hp, maxHp: hpOverride || def.hp, cd: 0, aim: -Math.PI / 2, priority: 'FIRST', powered: true, flash: 0 };
   s.stats = statsFor(type, 1);
@@ -220,7 +225,7 @@ function place(type, c, r, free, hpOverride) {
   G.structs.push(s); G.built++;
   recomputeField();
   G.enemies.forEach((e, k) => {
-    const nd = field[idx(Math.floor(e.x), Math.floor(e.y))];
+    const nd = field[eIdx(e)];
     if (nd === INF || nd > CONFIG.detourMult * before[k]) { e.attackMode = true; e.cachedD = before[k]; }
   });
   updatePower(); refreshTray();
@@ -244,10 +249,20 @@ function repairCost(s) { return Math.ceil(CONFIG.repairFrac * s.invested * (1 - 
 function upgradeCost(s) { if (!CONFIG.upgrades[s.type] || s.level >= 3) return null; return Math.round(CONFIG.structures[s.type].cost * CONFIG.upgradeCostMult[s.level - 1]); }
 
 // ---------------- enemies ----------------
-function spawnEnemy(type, portal, isAdd, at) {
+// random-ish spot along an edge (low-discrepancy + jitter so waves spread out), ~0.8 tile outside the map, plus the in-map tile it walks to
+function entryPoint(edge) {
+  const list = ENTRY_BY_EDGE[edge]; G.edgeSeq = G.edgeSeq || {};
+  const s = (((G.edgeSeq[edge] === undefined ? Math.random() : G.edgeSeq[edge]) + 0.618034 + (Math.random() - 0.5) * 0.15) % 1 + 1) % 1; G.edgeSeq[edge] = s;
+  const t = list[Math.min(list.length - 1, Math.floor(s * list.length))], f = 0.15 + Math.random() * 0.7, OUT = 0.8;
+  if (edge === 'N') return { x: t.c + f, y: -OUT, tx: t.c + f, ty: t.r + 0.5 };
+  if (edge === 'S') return { x: t.c + f, y: H + OUT, tx: t.c + f, ty: t.r + 0.5 };
+  if (edge === 'W') return { x: -OUT, y: t.r + f, tx: t.c + 0.5, ty: t.r + f };
+  return { x: W + OUT, y: t.r + f, tx: t.c + 0.5, ty: t.r + f };
+}
+function spawnEnemy(type, edge, isAdd, at) {
   const d = CONFIG.enemies[type];
-  const p = at || { x: PORTALS[portal].c + 0.5, y: PORTALS[portal].r + 0.5 };
-  G.enemies.push({ type, x: p.x, y: p.y, hp: d.hp, maxHp: d.hp, d, isAdd: !!isAdd, slowAmt: 0, slowUntil: 0,
+  const ep = at ? null : entryPoint(edge), p = at || ep;
+  G.enemies.push({ type, x: p.x, y: p.y, entering: ep ? { x: ep.tx, y: ep.ty } : null, hp: d.hp, maxHp: d.hp, d, isAdd: !!isAdd, slowAmt: 0, slowUntil: 0,
     burn: null, toxin: null, atkT: 0, spitT: 0, attackMode: false, cachedD: INF, phase: 1, addT: 0, wob: Math.random() * 6 });
 }
 function hurt(e, amt, ignoreArmor) {
@@ -274,12 +289,17 @@ function enemySpeed(e) {
   if (G.time < e.slowUntil) s *= (1 - e.slowAmt);
   return s;
 }
-function remainingDist(e) { const v = field[idx(Math.floor(e.x), Math.floor(e.y))]; return v === INF ? 999 : v; }
+function remainingDist(e) { const v = field[eIdx(e)]; return v === INF ? 999 : v + (e.entering ? 1 : 0); }
 function updateEnemy(e, dt) {
   // DoTs (non-stacking families)
   if (e.burn) { hurt(e, e.burn.dps * dt, false); e.burn.t -= dt; if (e.burn.t <= 0) e.burn = null; }
   if (e.toxin && e.hp > 0) { hurt(e, e.toxin.dps * dt, true); e.toxin.t -= dt; if (e.toxin.t <= 0) e.toxin = null; }
   if (e.hp <= 0) return;
+  if (e.entering) {   // walking in from off-screen: straight onto the border tile, then normal flow-field pathing
+    moveToward(e, e.entering.x, e.entering.y, enemySpeed(e) * dt);
+    if (e.x >= 0 && e.x < W && e.y >= 0 && e.y < H) e.entering = null;
+    return;
+  }
   // boss phases
   if (e.type === 'boss') {
     const f = e.hp / e.maxHp;
@@ -405,7 +425,7 @@ function buildSpawnQueue(w) {
 function startWave() {
   if (G.phase !== 'setup' && G.phase !== 'build') return;
   G.wave++; G.phase = 'combat';
-  G.spawnQ = buildSpawnQueue(G.wave); G.spawnT = 0; G.portalFlip = 0; G.activePortals = wavePortals(G.wave);
+  G.spawnQ = buildSpawnQueue(G.wave); G.spawnT = 0; G.edgeFlip = 0; G.activeEdges = waveEdges(G.wave);
   toast(G.wave === 10 ? '☠ BOSS WAVE — Subject Zero' : `WAVE ${G.wave} INCOMING`);
 }
 function updateWaves(dt) {
@@ -415,7 +435,7 @@ function updateWaves(dt) {
   if (G.phase !== 'combat') return;
   if (G.spawnQ.length) {
     G.spawnT -= dt;
-    if (G.spawnT <= 0) { G.spawnT = CONFIG.spawnInterval(G.wave); spawnEnemy(G.spawnQ.shift(), G.activePortals[G.portalFlip++ % G.activePortals.length]); }
+    if (G.spawnT <= 0) { G.spawnT = CONFIG.spawnInterval(G.wave); spawnEnemy(G.spawnQ.shift(), G.activeEdges[G.edgeFlip++ % G.activeEdges.length]); }
   } else if (!G.enemies.length) {
     G.cleared = G.wave;
     const rew = Math.round(CONFIG.waveReward(G.wave) * ((CONFIG.mapTuning[MAP.id] || {}).rewardMult || 1)); G.supplies = Math.min(CONFIG.supplyCap, G.supplies + rew);
@@ -529,7 +549,7 @@ const SPR = {
   sentry_base: { w: 1.15 }, cryo_base: { w: 1.15 }, incinerator_base: { w: 1.15 }, railgun_base: { w: 1.1, a: 0.5 },
   sentry_head: { w: 0.95, a: 0.5 }, cryo_head: { w: 0.95, a: 0.5 }, incinerator_head: { w: 0.95, a: 0.5 }, railgun_head: { w: 1.7, a: 0.5 },
   shambler: { h: 1.0 }, runner: { h: 0.95 }, bloater: { h: 1.25 }, spitter: { h: 1.05 }, brute: { h: 1.35 }, boss: { h: 2.1 },
-  portal: { w: 1.5, a: 0.5 }, biomass: { w: 0.55, a: 0.5 }, fx_explosion: { w: 1.6, a: 0.5 }, fx_blood: { w: 1, a: 0.5 },
+  biomass: { w: 0.55, a: 0.5 }, fx_explosion: { w: 1.6, a: 0.5 }, fx_blood: { w: 1, a: 0.5 },
 };
 const HEADS = { sentry: 1, cryo: 1, incinerator: 1, railgun: 1 };   // rotating turret heads (art faces right)
 const DECOR = ['rock0', 'rock1', 'rock2', 'rock3', 'decal0', 'decal1', 'decal2', 'decal3', 'decal4', 'decal5'];
@@ -567,6 +587,9 @@ function buildBg() {
   for (let k = 0; k < 16; k++) { const d = IMG['decal' + (k % 6 === 4 ? 0 : k % 6)]; if (!d) continue;
     const dc = rnd() * W, dr = rnd() * H, sz = TS * (0.7 + rnd() * 0.7); if (Math.hypot(dc - HQ_CENTER.x, dr - HQ_CENTER.y) < 2) continue;
     x.save(); x.globalAlpha = 0.32 + rnd() * 0.2; x.translate(px(dc), py(dr)); x.rotate(k % 6 === 2 ? 0 : rnd() * 6.28); x.drawImage(d, -sz / 2, -sz * d.height / d.width / 2, sz, sz * d.height / d.width); x.restore(); }
+  // entry margin (unbuildable): faint dark band + thin inner line
+  ENTRY.forEach(p => { x.fillStyle = 'rgba(40,0,0,0.16)'; x.fillRect(px(p.c), py(p.r), TS, TS); });
+  if (!MAP.entries) { x.strokeStyle = 'rgba(255,90,60,0.22)'; x.lineWidth = 1.5; x.setLineDash([6, 5]); x.strokeRect(px(1), py(1), TS * (W - 2), TS * (H - 2)); x.setLineDash([]); }
   // rock obstacles
   (MAP.rocks || []).forEach(([rc, rr], k) => { const im = IMG['rock' + (k % 4)]; if (!im) { x.fillStyle = '#2a2622'; x.fillRect(px(rc), py(rr), TS, TS); return; }
     const w2 = TS * 1.55, h2 = w2 * im.height / im.width; x.drawImage(im, px(rc + 0.5) - w2 / 2, py(rr + 0.62) - h2 * 0.6, w2, h2); });
@@ -604,22 +627,7 @@ function draw() {
     if (IMG.fx_blood && f.color.startsWith('rgba(95')) { if (f.rot === undefined) f.rot = Math.random() * 6.28; const sz = f.blobs.length > 6 ? 1.8 : f.blobs[0][2] > 0.25 ? 1.3 : 0.9; SPR.fx_blood.w = sz; sprite('fx_blood', px(f.x), py(f.y), false, null, Math.min(1, f.t / 2) * 0.8, f.rot); ctx.globalAlpha = 1; return; }
     ctx.fillStyle = f.color; for (const b of f.blobs) { ctx.beginPath(); ctx.ellipse(px(f.x + b[0]), py(f.y + b[1]), TS * b[2], TS * b[2] * 0.6, 0, 0, 7); ctx.fill(); } ctx.globalAlpha = 1; });
   GOALS.forEach(g => { ctx.fillStyle = 'rgba(61,220,132,0.12)'; ctx.fillRect(px(g.c), py(g.r), TS, TS); });
-  // portals
-    const live = G.phase === 'combat' ? (G.activePortals || []) : wavePortals(Math.min(10, G.wave + 1));
-  PORTALS.forEach((p, pi) => {
-    const on = live.includes(pi); ctx.globalAlpha = on ? 1 : 0.3; const warn = on && (G.phase === 'setup' || G.phase === 'build') && G.timer <= CONFIG.portalWarn;
-    const x = px(p.c + 0.5), y = py(p.r + 0.5), pulse = 0.5 + 0.5 * Math.sin(G.time * (warn ? 12 : 3));
-    if (warn) { ctx.fillStyle = `rgba(255,60,60,${0.25 + 0.35 * pulse})`; // edge indicator bar
-      if (p.e === 'N') ctx.fillRect(px(p.c - 1), py(0), TS * 3, 5); if (p.e === 'S') ctx.fillRect(px(p.c - 1), py(H) - 5, TS * 3, 5);
-      if (p.e === 'W') ctx.fillRect(px(0), py(p.r - 1), 5, TS * 3); if (p.e === 'E') ctx.fillRect(px(W) - 5, py(p.r - 1), 5, TS * 3); }
-    if (IMG.portal) { glow(x, y, TS * (0.8 + 0.2 * pulse), 'rgba(140,255,90,0.45)', 'rgba(60,0,40,0)'); sprite('portal', x, y, false, null, on ? 1 : 0.6); }
-    else glow(x, y, TS * (0.9 + 0.2 * pulse), 'rgba(140,255,90,0.75)', 'rgba(60,0,40,0)');
-    ctx.save(); ctx.translate(x, y); ctx.rotate(G.time * 1.5); ctx.strokeStyle = warn ? '#ff4d4d' : '#9dff6a'; ctx.lineWidth = 2;
-    for (let k = 0; k < 3; k++) { ctx.beginPath(); ctx.arc(0, 0, TS * (0.32 + 0.1 * k), k * 2, k * 2 + 3.6); ctx.stroke(); } ctx.restore();
-    if (!IMG.portal) glow(x, y, TS * 0.25, '#1a0010', 'rgba(26,0,16,0.2)');
-    if (warn) { ctx.fillStyle = '#fff'; ctx.font = `bold ${TS * 0.6}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', x, y); }
-    ctx.globalAlpha = 1;
-  });
+  drawEdgeWarn();
   // gas clouds
   G.gas.forEach(g => { const gx = Math.floor(g.x + 0.5), gy = Math.floor(g.y + 0.5), a = Math.min(1, g.t);
     for (let k = 0; k < 5; k++) { const ox = (Math.sin(G.time * 0.9 + k * 1.7) * 0.35 + 0.5 + (k % 2) * 0.5) * g.size / 1.5, oy = (Math.cos(G.time * 0.7 + k) * 0.35 + 0.5 + (k > 2) * 0.5) * g.size / 1.5;
@@ -672,11 +680,74 @@ function draw() {
     else ctx.strokeRect(px(hoverTile.c), py(hoverTile.r), TS, TS);
   }
 }
+// subtle edge indicators: faint red glow + inward chevrons on the edges zombies will use; pulses harder in the last seconds before a wave
+function drawEdgeWarn() {
+  if (G.phase === 'over' || G.over) return;
+  const combat = G.phase === 'combat';
+  if (combat && !G.spawnQ.length) return;
+  const edges = combat ? (G.activeEdges || []) : waveEdges(Math.min(10, G.wave + 1));
+  const warn = !combat && G.timer <= CONFIG.portalWarn + 2, pulse = 0.5 + 0.5 * Math.sin(G.time * (warn ? 9 : 2.5));
+  const a0 = warn ? 0.28 + 0.3 * pulse : 0.1 + 0.07 * pulse, dep = TS * (warn ? 1.1 : 0.8), mw = TS * W, mh = TS * H;
+  edges.forEach(e => {
+    const horiz = e === 'N' || e === 'S', x0 = px(0), y0 = py(0);
+    const gr = horiz ? ctx.createLinearGradient(0, e === 'N' ? y0 : y0 + mh, 0, e === 'N' ? y0 + dep : y0 + mh - dep) : ctx.createLinearGradient(e === 'W' ? x0 : x0 + mw, 0, e === 'W' ? x0 + dep : x0 + mw - dep, 0);
+    gr.addColorStop(0, 'rgba(255,50,40,' + a0 + ')'); gr.addColorStop(1, 'rgba(255,50,40,0)'); ctx.fillStyle = gr;
+    if (e === 'N') ctx.fillRect(x0, y0, mw, dep); else if (e === 'S') ctx.fillRect(x0, y0 + mh - dep, mw, dep);
+    else if (e === 'W') ctx.fillRect(x0, y0, dep, mh); else ctx.fillRect(x0 + mw - dep, y0, dep, mh);
+    // chevrons pointing inward, spaced along the edge (at the lane mouths on maps with fixed entries)
+    const pts = MAP.entries ? ENTRY_BY_EDGE[e].map(p => (horiz ? p.c : p.r) + 0.5) : Array.from({ length: Math.round((horiz ? W : H) / 2.5) }, (_, k) => (k + 0.5) * (horiz ? W : H) / Math.round((horiz ? W : H) / 2.5));
+    const bob = (warn ? 0.18 : 0.1) * Math.sin(G.time * (warn ? 8 : 3));
+    ctx.fillStyle = 'rgba(255,70,55,' + (warn ? 0.55 + 0.35 * pulse : 0.22 + 0.1 * pulse) + ')';
+    pts.forEach(u => { const d = 0.55 + bob, sz = TS * 0.26; let cx, cy, rot;
+      if (e === 'N') { cx = px(u); cy = py(d); rot = Math.PI / 2; } else if (e === 'S') { cx = px(u); cy = py(H - d); rot = -Math.PI / 2; }
+      else if (e === 'W') { cx = px(d); cy = py(u); rot = 0; } else { cx = px(W - d); cy = py(u); rot = Math.PI; }
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(rot); ctx.beginPath(); ctx.moveTo(sz, 0); ctx.lineTo(-sz * 0.6, -sz * 0.8); ctx.lineTo(-sz * 0.25, 0); ctx.lineTo(-sz * 0.6, sz * 0.8); ctx.closePath(); ctx.fill(); ctx.restore(); });
+  });
+}
 function ring(c, r, color) { ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.arc(px(c.x), py(c.y), r * TS, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
+// ---- auto-tiled barricade walls: post + connector bars toward each orthogonal barricade neighbour (drawn procedurally, matching the hazard-barrier art)
+function wallMask(s) {
+  const isB = (c, r) => { if (!inB(c, r)) return false; const o = G.occ[idx(c, r)]; return !!o && o.type === 'barricade'; };
+  return (isB(s.c, s.r - 1) ? 1 : 0) | (isB(s.c + 1, s.r) ? 2 : 0) | (isB(s.c, s.r + 1) ? 4 : 0) | (isB(s.c - 1, s.r) ? 8 : 0);
+}
+function drawWall(s, m, flash) {
+  const T = TS, X = px(s.c), Y = py(s.r), cx = X + T / 2, cy = Y + T * 0.6;   // post centre sits a little below tile centre (3/4 view)
+  const H0 = T * 0.34, pw = T * 0.34, bw = T * 0.27, lift = s.hp / s.maxHp < 0.35 ? 0.85 : 1;   // wall height, post width, bar thickness
+  const body = flash ? '#fff' : '#4b4238', dark = flash ? '#ddd' : '#2d2722', topc = flash ? '#fff' : '#7a6a58', stripeA = flash ? '#fff' : '#e8892a', stripeB = flash ? '#ddd' : '#231d19';
+  // ground shadow under the whole shape
+  ctx.fillStyle = 'rgba(0,0,0,0.33)';
+  ctx.fillRect(cx - pw / 2 - 2, cy - pw / 2 + 2, pw + 4, pw + 2);
+  if (m & 1) ctx.fillRect(cx - bw / 2 - 2, Y, bw + 4, cy - Y);
+  if (m & 4) ctx.fillRect(cx - bw / 2 - 2, cy, bw + 4, Y + T - cy + 4);
+  if (m & 2) ctx.fillRect(cx, cy - bw / 2 + 2, X + T - cx + 1, bw + 2);
+  if (m & 8) ctx.fillRect(X - 1, cy - bw / 2 + 2, cx - X + 1, bw + 2);
+  const hz = (x0, y0, w, h) => { // hazard-striped front face
+    ctx.fillStyle = body; ctx.fillRect(x0, y0, w, h);
+    ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, w, h); ctx.clip();
+    const sw = T * 0.2; for (let k = -2; k < w / sw + 2; k++) { ctx.fillStyle = k % 2 ? stripeA : stripeB; ctx.beginPath();
+      const sx = x0 + k * sw; ctx.moveTo(sx, y0 + h); ctx.lineTo(sx + sw, y0 + h); ctx.lineTo(sx + sw + h * 0.6, y0); ctx.lineTo(sx + h * 0.6, y0); ctx.closePath(); ctx.fill(); }
+    ctx.restore(); ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x0, y0 + h - 3, w, 3); };
+  const top = (x0, y0, w, h) => { ctx.fillStyle = topc; ctx.fillRect(x0, y0, w, h); ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(x0, y0, w, Math.min(2, h)); ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, h - 1); };
+  const hh = H0 * lift;
+  // back to front: north bar, horizontal run (+post), south bar
+  if (m & 1) top(cx - bw / 2, Y - hh, bw, cy - Y);                            // top face only, raised by wall height
+  const xa = (m & 8) ? X : cx - pw / 2, xb = (m & 2) ? X + T : cx + pw / 2;     // horizontal run
+  if (m & 10) { hz(xa, cy + bw / 2 - hh, xb - xa, hh); top(xa, cy - bw / 2 - hh, xb - xa, bw); }
+  if (m & 4) top(cx - bw / 2, cy - bw / 2 - hh, bw, Y + T - cy + bw / 2);      // south bar top face (reaches the next tile's post)
+  // post: a slightly taller, wider block with a lamp, so junctions read as joined
+  const ph = hh + T * 0.1;
+  const straight = m === 5 || m === 10;   // straight pass-through tiles are just bar, no post / lamp (keeps long runs continuous)
+  if (straight) return;
+  if (!(m & 4)) hz(cx - pw / 2, cy + pw / 2 - ph, pw, ph);
+  top(cx - pw / 2, cy - pw / 2 - ph, pw, pw);
+  ctx.fillStyle = flash ? '#fff' : '#ffb347'; ctx.beginPath(); ctx.arc(cx, cy - ph - pw * 0.05, T * 0.05, 0, 7); ctx.fill();
+  glow(cx, cy - ph - pw * 0.05, T * 0.22, 'rgba(255,170,60,' + (0.35 + 0.15 * Math.sin(G.time * 3 + s.c)) + ')', 'rgba(255,120,0,0)');
+}
 function drawStruct(s) {
   const cc = structCenter(s), x = px(cc.x), y = py(cc.y), st = s.stats;
+  const wm = s.type === 'barricade' ? wallMask(s) : 0;   // N=1 E=2 S=4 W=8 neighbours that are also barricades
   // shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(x, y + TS * 0.25 * (st.h || 1), TS * 0.5, TS * 0.2, 0, 0, 7); ctx.fill();
+  if (!wm) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.ellipse(x, y + TS * 0.25 * (st.h || 1), TS * 0.5, TS * 0.2, 0, 0, 7); ctx.fill(); }
   // flame / mist cones under the sprite
   if (s.firing > 0 && s.powered && (s.type === 'incinerator' || s.type === 'cryo')) {
     s.firing -= 1 / 60; const half = st.coneDeg * Math.PI / 360, R = st.range * TS;
@@ -694,7 +765,8 @@ function drawStruct(s) {
     const recoil = s.type === 'sentry' || s.type === 'railgun' ? Math.max(0, (s.recoil = Math.max(0, (s.recoil || 0) - 1 / 60))) * TS * 0.6 : 0;
     const hy = y - TS * (s.type === 'railgun' ? 0.15 : 0.22);
     sprite(s.type + '_head', x - Math.cos(s.aim || 0) * recoil, hy - Math.sin(s.aim || 0) * recoil, false, variant, null, s.aim || 0);
-  } else sprite(s.type, x, y + bob, flip, variant);
+  } else if (wm) drawWall(s, wm, variant === 'white');
+  else sprite(s.type, x, y + bob, flip, variant);
   if (s.type === 'generator' && s.powered) glow(x, y - TS * 0.15, TS * 0.45, `rgba(90,255,120,${0.3 + 0.15 * Math.sin(G.time * 4)})`, 'rgba(0,0,0,0)');
   if (s.type === 'railgun' && s.powered && s.cd < 0.5) glow(x, y, TS * 0.5, 'rgba(120,255,230,0.4)', 'rgba(0,0,0,0)');
   for (let l = 1; l < s.level; l++) { ctx.fillStyle = COL.yellow; ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(px(s.c) + 5 + (l - 1) * 7, py(s.r) + 4, 3, 0, 7); ctx.fill(); ctx.stroke(); }
@@ -946,7 +1018,7 @@ function updateHUD() {
   const nextW = G.phase === 'combat' ? G.wave : G.wave + 1;
   const tm = Math.ceil(G.timer), ts = `0:${String(tm).padStart(2, '0')}`;
   $('wavetitle').textContent = G.phase === 'setup' ? `SETUP · ${ts}` : G.phase === 'build' ? `WAVE ${G.wave}/10 CLEAR · BUILD ${ts}` : G.phase === 'combat' ? `WAVE ${G.wave}/10 · ${G.enemies.length + G.spawnQ.length} left` : 'MISSION OVER';
-  if (nextW <= 10) $('intel').textContent = (G.phase === 'combat' ? 'Now: ' : 'Intel: ') + Object.entries(CONFIG.waves[nextW - 1]).map(([k, v]) => `${v} ${k === 'boss' ? 'SUBJECT ZERO' : k}`).join(', ') + (MAP.waveEdges ? ' · from ' + [...new Set(wavePortals(nextW).map(i => PORTALS[i].e))].join('/') : '');
+  if (nextW <= 10) $('intel').textContent = (G.phase === 'combat' ? 'Now: ' : 'Intel: ') + Object.entries(CONFIG.waves[nextW - 1]).map(([k, v]) => `${v} ${k === 'boss' ? 'SUBJECT ZERO' : k}`).join(', ') + (MAP.waveEdges ? ' · from ' + waveEdges(nextW).join('/') : '');
   $('btnStart').disabled = !(G.phase === 'setup' || G.phase === 'build');
   if (sel) updateSheet();
 }
@@ -979,4 +1051,4 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 200));
 buildTray(); newGame(); resize(); loadArt();
 requestAnimationFrame(frame);
 // test/debug hooks
-window.OP = { get CAM() { return { z: CAM.z, TS, OX, OY, baseTS: CAM.baseTS }; }, MAP, wavePortals, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };
+window.OP = { waveEdges, ENTRY, get CAM() { return { z: CAM.z, TS, OX, OY, baseTS: CAM.baseTS }; }, MAP, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };
