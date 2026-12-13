@@ -11,6 +11,7 @@ const CONFIG = {
   basePower: 10, generatorPower: 5,        // §3.3
   setupTime: 30, buildTime: 15, portalWarn: 3, // §2.2, §10.1
   biomassCap: 150, dropDecay: 10,          // §9.1
+  autoCollect: true, autoCollectDelay: 1.0, autoCollectSpeed: 9,   // drops drift to the HQ and are collected ~1 s after they land          // §9.1
   sellRefund: 0.5, repairFrac: 0.25,       // §3.5
   upgradeCostMult: [0.8, 1.3],             // §7 (L2, L3)
   detourMult: 1.5,                         // §3.2 attack-blocker rule
@@ -137,7 +138,7 @@ function newGame() {
     supplies: CONFIG.startSupplies, biomass: 0, hq: CONFIG.hqHP,
     structs: [], enemies: [], drops: [], gas: [], fx: [], spawnQ: [], spawnT: 0,
     occ: new Array(W * H).fill(null), buildSeq: 0, built: 0, kills: 0,
-    surgeUntil: -1, time: 0, speed: 1, over: false,
+    surgeUntil: -1, time: 0, speed: 1, over: false, autoCollect: CONFIG.autoCollect,
   };
   recomputeField();
   sel = null; buildType = null; abilityMode = null; ghost = null;
@@ -498,7 +499,16 @@ function update(dt) {
   G.enemies = G.enemies.filter(e => e.hp > 0);
   G.gas.forEach(g => { g.t -= dt; G.structs.slice().forEach(s => footprint(s.type, s.c, s.r).some(t => t.c >= Math.floor(g.x + 0.5) && t.c < Math.floor(g.x + 0.5) + g.size && t.r >= Math.floor(g.y + 0.5) && t.r < Math.floor(g.y + 0.5) + g.size) && damageStruct(s, g.dps * dt)); });
   G.gas = G.gas.filter(g => g.t > 0);
-  G.drops.forEach(d => d.t -= dt); G.drops = G.drops.filter(d => d.t > 0);
+  G.drops.forEach(d => {
+    d.t -= dt; d.age = (d.age || 0) + dt;
+    if (G.autoCollect && !d.fly && d.age >= CONFIG.autoCollectDelay) { d.fly = { x: d.x, y: d.y }; d.ft = 0; }
+    if (d.fly) {   // ease toward the HQ, then bank the biomass
+      d.ft += dt; const k = Math.min(1, d.ft * 1.6), e2 = k * k;
+      d.x = d.fly.x + (HQ_CENTER.x - d.fly.x) * e2; d.y = d.fly.y + (HQ_CENTER.y - d.fly.y) * e2 - Math.sin(k * Math.PI) * 0.6;
+      if (k >= 1) { G.biomass = Math.min(CONFIG.biomassCap, G.biomass + d.v); d.t = 0; addFx({ kind: 'biocollect', x: HQ_CENTER.x, y: HQ_CENTER.y, t: 0.35 }); }
+    }
+  });
+  G.drops = G.drops.filter(d => d.t > 0);
   G.fx.forEach(f => f.t -= dt); G.fx = G.fx.filter(f => f.t > 0);
   if (G.hq <= 0) { G.hq = 0; endGame(false); }
 }
@@ -643,7 +653,7 @@ function draw() {
   items.forEach(it => it.s ? drawStruct(it.s) : drawEnemy(it.e));
   if (sel && sel.stats.range) ring(structCenter(sel), sel.stats.range, 'rgba(111,227,255,0.8)');
   // biomass drops
-  G.drops.forEach(d => { const a = Math.min(1, d.t / 2), b = 0.85 + 0.15 * Math.sin(G.time * 8 + d.x), x = px(d.x), y = py(d.y) - Math.abs(Math.sin(G.time * 4 + d.y)) * 3;
+  G.drops.forEach(d => { const a = Math.min(1, d.t / 2), b = (d.fly ? 0.6 : 0.85) + 0.15 * Math.sin(G.time * 8 + d.x), x = px(d.x), y = py(d.y) - (d.fly ? 0 : Math.abs(Math.sin(G.time * 4 + d.y)) * 3);
     ctx.globalAlpha = a; glow(x, y, TS * 0.45 * b, 'rgba(120,255,150,0.65)', 'rgba(61,220,132,0)');
     if (IMG.biomass) { sprite('biomass', x, y, false, null, a); ctx.globalAlpha = 1; return; }
     ctx.fillStyle = '#b6ffcf'; ctx.beginPath(); ctx.moveTo(x, y - TS * 0.18); ctx.lineTo(x + TS * 0.12, y); ctx.lineTo(x, y + TS * 0.18); ctx.lineTo(x - TS * 0.12, y); ctx.closePath(); ctx.fill();
@@ -670,6 +680,7 @@ function draw() {
     } else if (f.kind === 'napalm') {
       for (let n = 0; n < 9; n++) { const fx = f.x + (n % 3) + 0.5, fy = f.y + ((n / 3) | 0) + 0.5, fl = 0.8 + 0.2 * Math.sin(G.time * 20 + n);
         ctx.globalAlpha = k; glow(px(fx), py(fy), TS * 0.8 * fl, 'rgba(255,230,120,0.95)', 'rgba(255,60,0,0)'); }
+    } else if (f.kind === 'biocollect') { ctx.globalAlpha = k; ctx.strokeStyle = '#7dffb0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px(f.x), py(f.y), TS * (0.6 + (1 - k) * 1.0), 0, 7); ctx.stroke(); glow(px(f.x), py(f.y), TS * 1.2, 'rgba(120,255,160,' + 0.35 * k + ')', 'rgba(61,220,132,0)');
     } else if (f.kind === 'breach') { ctx.globalAlpha = k; glow(px(f.x), py(f.y), TS * (1.6 - k), 'rgba(255,60,60,0.9)', 'rgba(255,0,0,0)'); }
     ctx.globalAlpha = 1;
   });
@@ -834,7 +845,7 @@ function selectBuild(t) {
   if (buildType) toast(`Drag or tap a tile to place ${CONFIG.structures[t].name}`);
 }
 function selectAbility(k) {
-  buildType = null; ghost = null; hideConfirm(); hideSheet();
+  hideSheet(); buildType = null; ghost = null; hideConfirm(); hideSheet();
   const a = CONFIG.abilities[k];
   if (G.biomass < a.cost) { toast('☣ Not enough biomass — tap green drops'); return; }
   if (k === 'surge') { castAbility('surge'); abilityMode = null; refreshTray(); return; }
@@ -912,6 +923,7 @@ $('bTgt').onclick = () => { sel.priority = PRIOS[(PRIOS.indexOf(sel.priority) + 
 $('bClose').onclick = hideSheet;
 $('btnStart').onclick = () => startWave();
 $('bAgain').onclick = () => newGame();
+$('bAuto').onclick = () => { G.autoCollect = !G.autoCollect; $('bAuto').textContent = 'AUTO ☣ ' + (G.autoCollect ? 'ON' : 'OFF'); $('bAuto').classList.toggle('off', !G.autoCollect); toast(G.autoCollect ? '☣ Biomass auto-collect ON' : '☣ Auto-collect OFF — tap drops to collect'); };
 
 // pointer input on map
 let down = null;
@@ -965,7 +977,8 @@ cv.addEventListener('pointerup', e => {
   const t = toTile(e, false);
   // double-tap: toggle 1x <-> 2x at the tapped point (not while placing a tower / aiming an ability)
   const nowT = performance.now(), v0 = vpt(e);
-  if (!d.moved && !buildType && !abilityMode) {
+  const onStruct = inB(t.c, t.r) && G.occ[idx(t.c, t.r)];
+  if (!d.moved && !buildType && !abilityMode && !onStruct) {
     if (lastTap && nowT - lastTap.t < 300 && Math.hypot(v0.x - lastTap.x, v0.y - lastTap.y) < 30) { lastTap = null; camTarget(zoomed() ? 1 : 2, v0.x, v0.y); return; }
     lastTap = { t: nowT, x: v0.x, y: v0.y };
   } else lastTap = null;
@@ -1042,7 +1055,7 @@ function frame(now) {
   let n = 0; while (acc >= STEP && n < 2000) { update(STEP); acc -= STEP; n++; }
   hudT -= dt; if (hudT <= 0) { updateHUD(); refreshTray(); hudT = 0.15; }
   stepCam(now);
-  if (ghost && $('confirm').style.display !== 'none') showConfirm();
+  if (ghost) { ghost.v = validate(ghost.type, ghost.c, ghost.r); if ($('confirm').style.display !== 'none') showConfirm(); }   // zombies move: keep validity live mid-wave
   draw();
   requestAnimationFrame(frame);
 }

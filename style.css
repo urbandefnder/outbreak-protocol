@@ -103,3 +103,11 @@ html,body{overscroll-behavior:none;-webkit-touch-callout:none;position:fixed;ins
 #zoomctl{position:absolute;right:6px;top:6px;display:flex;flex-direction:column;gap:5px;z-index:4}
 #zoomctl button{width:38px;height:38px;border-radius:8px;border:1px solid #ffffff30;background:#10161cc0;color:var(--text);font-size:20px;font-weight:800;line-height:1;padding:0;touch-action:manipulation;backdrop-filter:blur(2px)}
 #zoomctl button:active{background:#33425a}
+
+/* ===== auto-collect toggle + selection panel leaves the abilities row tappable ===== */
+#bottom{display:flex;flex-wrap:wrap;align-items:stretch}
+#tray{flex:1 1 100%}
+#abilities{flex:1 1 0;min-width:0}
+#bAuto{flex:0 0 auto;margin:4px 6px 4px 0;padding:0 8px;min-height:46px;background:#16352a;border:1px solid #2f5c40;border-radius:6px;color:var(--glow);font-size:10px;font-weight:800;letter-spacing:.5px}
+#bAuto.off{color:#8a9a90;border-color:#3a4a3e;background:#151b22}
+#sheet{bottom:var(--abh,54px);min-height:0}
