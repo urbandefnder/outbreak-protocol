@@ -12,14 +12,15 @@ const CONFIG = {
   setupTime: 30, buildTime: 15, portalWarn: 3, // §2.2, §10.1
   biomassCap: 150, dropDecay: 10,          // §9.1
   autoCollect: true, autoCollectDelay: 1.0, autoCollectSpeed: 9,   // drops drift to the HQ and are collected ~1 s after they land          // §9.1
+  genIncomeEvery: 5,                       // generator payout interval (s); ticks in combat + build phases, paused during setup
   sellRefund: 0.5, repairFrac: 0.25,       // §3.5
   upgradeCostMult: [0.8, 1.3],             // §7 (L2, L3)
   detourMult: 1.5,                         // §3.2 attack-blocker rule
   meleeDps: 10, buildEnemyRadius: 1,       // §3.2
   structures: {
     sentry:    { name: 'Sentry Turret', short: 'SENTRY', cost: 100, power: 2, hp: 150, range: 3, dmg: 10, rate: 0.5 },
-    barricade: { name: 'Barricade', short: 'BARR', cost: 40, power: 0, hp: 300 },
-    generator: { name: 'Generator', short: 'GEN', cost: 120, power: 0, supply: 5, hp: 200 },
+    barricade: { name: 'Barricade', short: 'BARR', cost: 25, power: 0, hp: 300 },
+    generator: { name: 'Generator', short: 'GEN', cost: 120, power: 0, supply: 5, income: [5, 8, 12], hp: 200 },   // income[level-1] supplies paid every genIncomeEvery seconds
     incinerator:{ name: 'Incinerator', short: 'INCIN', cost: 200, power: 3, hp: 180, range: 2, dps: 30, burnDps: 5, burnDur: 3, coneDeg: 70 },
     cryo:      { name: 'Cryo Sprayer', short: 'CRYO', cost: 150, power: 3, hp: 120, range: 2, slow: 0.4, slowDur: 1.5, coneDeg: 70 },
     railgun:   { name: 'Railgun', short: 'RAIL', cost: 350, power: 5, hp: 140, range: 6, dmg: 80, rate: 2.5, pierce: 2, h: 2 },
@@ -32,20 +33,20 @@ const CONFIG = {
     incinerator:[s => { s.dps *= 1.4; }, s => { s.burnSpread = true; }],
     railgun:    [s => { s.rate = 2.0; }, s => { s.pierce = 4; }],
     barricade:  [s => { s.hp = 600; }, s => { s.reflect = 5; }],
-    generator:  null,
+    generator:  [s => { s.income = 8; }, s => { s.income = 12; }],
   },
   upgradeText: {
     sentry: ['+50% damage', '+1 range, +25% damage'], cryo: ['Slow 40%→55%', 'Cone +1 tile'],
     incinerator: ['+40% DPS', 'Burn spreads on death'], railgun: ['Cadence 2.5→2.0 s', 'Pierce 2→4'],
-    barricade: ['HP 300→600', 'Reflect 5 dmg/hit'],
+    barricade: ['HP 300→600', 'Reflect 5 dmg/hit'], generator: ['Income 5→8', 'Income 8→12'],
   },
   enemies: { // §5
-    shambler: { hp: 60, speed: 1.0, armor: 0, breach: 30, cost: 10, bio: 2, r: 0.28, color: '#7d9b6a' },
-    runner:   { hp: 35, speed: 2.2, armor: 0, breach: 15, cost: 14, bio: 2, r: 0.22, color: '#c6e05a' },
-    bloater:  { hp: 220, speed: 0.7, armor: 0, breach: 60, cost: 28, bio: 5, r: 0.40, color: '#8d6bb0', gas: { dps: 10, dur: 4, size: 2 } },
-    spitter:  { hp: 90, speed: 1.0, armor: 0, breach: 20, cost: 22, bio: 4, r: 0.28, color: '#e3c93b', range: 2, dmg: 12, rate: 2 },
-    brute:    { hp: 400, speed: 0.8, armor: 0.5, breach: 150, cost: 65, bio: 10, r: 0.42, color: '#a8443a', structDps: 20 },
-    boss:     { hp: 3500, speed: 0.6, armor: 0.25, breach: 400, cost: 400, bio: 50, r: 0.6, color: '#d1305a', structDps: 20 },
+    shambler: { hp: 60, speed: 1.0, armor: 0, breach: 30, cost: 10, bio: 2, sup: 1, r: 0.28, color: '#7d9b6a' },
+    runner:   { hp: 35, speed: 2.2, armor: 0, breach: 15, cost: 14, bio: 2, sup: 2, r: 0.22, color: '#c6e05a' },
+    bloater:  { hp: 220, speed: 0.7, armor: 0, breach: 60, cost: 28, bio: 7, sup: 5, r: 0.40, color: '#8d6bb0', gas: { dps: 10, dur: 4, size: 2 } },
+    spitter:  { hp: 90, speed: 1.0, armor: 0, breach: 20, cost: 22, bio: 5, sup: 4, r: 0.28, color: '#e3c93b', range: 2, dmg: 12, rate: 2 },
+    brute:    { hp: 400, speed: 0.8, armor: 0.5, breach: 150, cost: 65, bio: 14, sup: 10, r: 0.42, color: '#a8443a', structDps: 20 },
+    boss:     { hp: 3500, speed: 0.6, armor: 0.25, breach: 400, cost: 400, bio: 60, sup: 150, r: 0.6, color: '#d1305a', structDps: 20 },
   },
   boss: { addPhaseAt: 0.66, addEvery: 5, addCount: 2, addType: 'runner', enrageAt: 0.33, enrageMult: 1.3 },
   abilities: { // §9.4
@@ -142,6 +143,7 @@ function newGame() {
   };
   recomputeField();
   sel = null; buildType = null; abilityMode = null; ghost = null;
+  const ab = document.getElementById('bAuto'); if (ab) { ab.textContent = 'AUTO ☣ ' + (G.autoCollect ? 'ON' : 'OFF'); ab.classList.toggle('off', !G.autoCollect); }
   hideSheet(); hideConfirm(); refreshTray();
   document.getElementById('results').style.display = 'none';
 }
@@ -275,7 +277,9 @@ function hurt(e, amt, ignoreArmor) {
 function killEnemy(e) {
   G.kills++;
   let bio = e.d.bio; if (e.isAdd) bio /= 2;
-  G.drops.push({ x: e.x, y: e.y, v: bio, t: CONFIG.dropDecay });
+  G.drops.push({ x: e.x, y: e.y, v: bio, t: CONFIG.dropDecay, big: e.type === 'brute' || e.type === 'boss' ? 1.9 : e.type === 'bloater' || e.type === 'spitter' ? 1.35 : 1 });
+  const sup = e.isAdd ? Math.floor((e.d.sup || 0) / 2) : (e.d.sup || 0);
+  if (sup > 0 && !e.breached) { G.supplies = Math.min(CONFIG.supplyCap, G.supplies + sup); addFx({ kind: 'sup', x: e.x, y: e.y - 0.3, v: sup, big: e.type === 'boss' || e.type === 'brute', t: 1.1 }); }
   if (e.d.gas) G.gas.push({ x: e.x - 1, y: e.y - 1, size: e.d.gas.size, dps: e.d.gas.dps, t: e.d.gas.dur });
   if (e.burn && e.burn.spread) {
     const n = G.enemies.filter(o => o !== e && o.hp > 0 && dist(o, e) < 1.2).sort((a, b) => dist(a, e) - dist(b, e))[0];
@@ -495,6 +499,11 @@ function update(dt) {
   G.time += dt;
   updateWaves(dt);
   G.structs.slice().forEach(s => updateTower(s, dt));
+  if (G.phase === 'combat' || G.phase === 'build') G.structs.forEach(s => {   // generator income
+    if (s.type !== 'generator' || !s.powered) return;
+    s.incT = (s.incT === undefined ? CONFIG.genIncomeEvery : s.incT) - dt;
+    if (s.incT <= 0) { s.incT += CONFIG.genIncomeEvery; const v = (CONFIG.structures.generator.income || [5])[s.level - 1]; G.supplies = Math.min(CONFIG.supplyCap, G.supplies + v); addFx({ kind: 'sup', x: s.c + 0.5, y: s.r + 0.2, v, gen: true, t: 1.2 }); }
+  });
   G.enemies.forEach(e => updateEnemy(e, dt));
   G.enemies = G.enemies.filter(e => e.hp > 0);
   G.gas.forEach(g => { g.t -= dt; G.structs.slice().forEach(s => footprint(s.type, s.c, s.r).some(t => t.c >= Math.floor(g.x + 0.5) && t.c < Math.floor(g.x + 0.5) + g.size && t.r >= Math.floor(g.y + 0.5) && t.r < Math.floor(g.y + 0.5) + g.size) && damageStruct(s, g.dps * dt)); });
@@ -654,8 +663,8 @@ function draw() {
   if (sel && sel.stats.range) ring(structCenter(sel), sel.stats.range, 'rgba(111,227,255,0.8)');
   // biomass drops
   G.drops.forEach(d => { const a = Math.min(1, d.t / 2), b = (d.fly ? 0.6 : 0.85) + 0.15 * Math.sin(G.time * 8 + d.x), x = px(d.x), y = py(d.y) - (d.fly ? 0 : Math.abs(Math.sin(G.time * 4 + d.y)) * 3);
-    ctx.globalAlpha = a; glow(x, y, TS * 0.45 * b, 'rgba(120,255,150,0.65)', 'rgba(61,220,132,0)');
-    if (IMG.biomass) { sprite('biomass', x, y, false, null, a); ctx.globalAlpha = 1; return; }
+    const bs = d.big || 1; ctx.globalAlpha = a; glow(x, y, TS * 0.45 * b * bs, 'rgba(120,255,150,0.65)', 'rgba(61,220,132,0)');
+    if (IMG.biomass) { const w0 = SPR.biomass.w; SPR.biomass.w = 0.55 * bs; sprite('biomass', x, y, false, null, a); SPR.biomass.w = w0; ctx.globalAlpha = 1; return; }
     ctx.fillStyle = '#b6ffcf'; ctx.beginPath(); ctx.moveTo(x, y - TS * 0.18); ctx.lineTo(x + TS * 0.12, y); ctx.lineTo(x, y + TS * 0.18); ctx.lineTo(x - TS * 0.12, y); ctx.closePath(); ctx.fill();
     ctx.strokeStyle = '#1d6b3a'; ctx.lineWidth = 1; ctx.stroke(); ctx.globalAlpha = 1; });
   // fx
@@ -680,6 +689,8 @@ function draw() {
     } else if (f.kind === 'napalm') {
       for (let n = 0; n < 9; n++) { const fx = f.x + (n % 3) + 0.5, fy = f.y + ((n / 3) | 0) + 0.5, fl = 0.8 + 0.2 * Math.sin(G.time * 20 + n);
         ctx.globalAlpha = k; glow(px(fx), py(fy), TS * 0.8 * fl, 'rgba(255,230,120,0.95)', 'rgba(255,60,0,0)'); }
+    } else if (f.kind === 'sup') { ctx.globalAlpha = Math.min(1, k * 2.5); ctx.font = 'bold ' + Math.round(TS * (f.big ? 0.62 : 0.46)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const ty = py(f.y) - TS * (0.5 + (1 - k) * 0.8); ctx.lineWidth = 3; ctx.strokeStyle = '#000c'; ctx.strokeText('+' + f.v + ' ¤', px(f.x), ty); ctx.fillStyle = f.gen ? '#ffe27a' : '#ffb347'; ctx.fillText('+' + f.v + ' ¤', px(f.x), ty); ctx.globalAlpha = 1;
     } else if (f.kind === 'biocollect') { ctx.globalAlpha = k; ctx.strokeStyle = '#7dffb0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px(f.x), py(f.y), TS * (0.6 + (1 - k) * 1.0), 0, 7); ctx.stroke(); glow(px(f.x), py(f.y), TS * 1.2, 'rgba(120,255,160,' + 0.35 * k + ')', 'rgba(61,220,132,0)');
     } else if (f.kind === 'breach') { ctx.globalAlpha = k; glow(px(f.x), py(f.y), TS * (1.6 - k), 'rgba(255,60,60,0.9)', 'rgba(255,0,0,0)'); }
     ctx.globalAlpha = 1;
@@ -902,7 +913,7 @@ function updateSheet() {
   if (s.type === 'railgun') bits.push(`${st.dmg} dmg / ${st.rate}s`, `Pierce ${st.pierce}`, `Range ${st.range}`);
   if (s.type === 'incinerator') bits.push(`DPS ${Math.round(st.dps)} + Burn ${st.burnDps}/s`, `Range ${st.range}`);
   if (s.type === 'cryo') bits.push(`Slow ${Math.round(st.slow * 100)}%`, `Cone ${st.range}`);
-  if (s.type === 'generator') bits.push(`+${CONFIG.generatorPower} power`);
+  if (s.type === 'generator') bits.push(`+${CONFIG.generatorPower} power`, `+${(CONFIG.structures.generator.income || [5])[s.level - 1]} ¤ every ${CONFIG.genIncomeEvery}s`);
   if (s.type === 'barricade') bits.push('Blocks path' + (st.reflect ? ', reflects 5' : ''));
   bits.push(`Power ${def.power}`);
   $('sstats').textContent = bits.join(' · ');
