@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#1b2430">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Outbreak Protocol</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <div class="row">
+      <div class="chip" id="pwr">⚡ <b>0/10</b></div>
+      <div class="chip" id="sup">¤ <b>500</b></div>
+      <div class="chip" id="bio">☣ <b>0</b></div>
+      <div id="dbg"></div>
+    </div>
+    <div id="hqbar"><div id="hqfill"></div><span id="hqtext">HQ 1000/1000</span></div>
+  </div>
+  <div id="view"><canvas id="cv"></canvas>
+    <div id="confirm"><button id="btnOk">✔ CONFIRM</button><button id="btnNo">✖</button></div>
+    <div id="toast"></div>
+  </div>
+  <div id="waverow">
+    <div id="waveinfo"><div id="wavetitle">SETUP</div><div id="intel"></div></div>
+    <button id="btnStart">START WAVE</button>
+  </div>
+  <div id="bottom">
+    <div id="tray"></div>
+    <div id="abilities"></div>
+    <div id="sheet">
+      <div class="shead"><b id="sname"></b><span id="shp"></span></div>
+      <div id="sstats"></div>
+      <div class="sgrid">
+        <button id="bUp"></button><button id="bRep"></button>
+        <button id="bSell"></button><button id="bTgt"></button>
+      </div>
+      <button id="bClose">✖ CLOSE</button>
+    </div>
+  </div>
+  <div id="title"><div class="tlogo"><img src="assets/logo.png" alt="Outbreak Protocol"></div>
+    <div class="tsub">CONTAINMENT DEFENSE · SECTOR 7</div>
+    <div class="tbtns"><button id="bPlay">▶ DEPLOY</button><div class="tnote">Build defenses · Hold the HQ · Survive 10 waves</div></div></div>
+  <div id="results"><div class="rbox"><img class="rlogo" src="assets/logo.png" alt="">
+    <h1 id="rtitle"></h1><div id="rstars"></div><div id="rbody"></div>
+    <button id="bAgain">PLAY AGAIN</button></div></div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
