@@ -16,6 +16,8 @@ const CONFIG = {
   sellRefund: 0.5, repairFrac: 0.25,       // §3.5
   upgradeCostMult: [0.8, 1.3],             // §7 (L2, L3)
   detourMult: 1.5,                         // §3.2 attack-blocker rule
+  wallCost: 8, structCost: 16,             // weighted pass-through cost (tiles) of a barricade / other structure when zombies must chew through
+  rockScrap: 35,                           // supplies awarded for clearing a mountain/rock tile
   meleeDps: 10, buildEnemyRadius: 1,       // §3.2
   structures: {
     sentry:    { name: 'Sentry Turret', short: 'SENTRY', cost: 100, power: 2, hp: 150, range: 3, dmg: 10, rate: 0.5 },
@@ -106,6 +108,9 @@ const hqT = MAP.hq;
 for (let r = hqT.r; r < hqT.r + hqT.h; r++) for (let c = hqT.c; c < hqT.c + hqT.w; c++) terrain[r * W + c] = T_HQ;
 if (MAP.block) for (let r = MAP.block.r; r < MAP.block.r + MAP.block.h; r++) for (let c = MAP.block.c; c < MAP.block.c + MAP.block.w; c++) terrain[r * W + c] = T_WALL;
 (MAP.rocks || []).forEach(([c, r]) => terrain[r * W + c] = T_WALL);
+const ROCK_BASE = (MAP.rocks || []).map(([c, r]) => [c, r]);
+function resetRocks() { ROCK_BASE.forEach(([c, r]) => terrain[r * W + c] = T_WALL); MAP.rocks = ROCK_BASE.map(p => p.slice()); bgCache = null; }
+const isRock = (c, r) => (MAP.rocks || []).some(([rc, rr]) => rc === c && rr === r);
 // goals = HQ entrance tiles (orthogonally adjacent ring for the open map)
 const GOALS = MAP.goals || (() => { const g = [];
   for (let c = hqT.c; c < hqT.c + hqT.w; c++) g.push({ c, r: hqT.r - 1 }, { c, r: hqT.r + hqT.h });
@@ -141,10 +146,11 @@ function newGame() {
     occ: new Array(W * H).fill(null), buildSeq: 0, built: 0, kills: 0,
     surgeUntil: -1, time: 0, speed: 1, over: false, autoCollect: CONFIG.autoCollect,
   };
+  resetRocks();
   recomputeField();
   sel = null; buildType = null; abilityMode = null; ghost = null;
   const ab = document.getElementById('bAuto'); if (ab) { ab.textContent = 'AUTO ☣ ' + (G.autoCollect ? 'ON' : 'OFF'); ab.classList.toggle('off', !G.autoCollect); }
-  hideSheet(); hideConfirm(); refreshTray();
+  hideSheet(); hideRock(); hideConfirm(); refreshTray();
   document.getElementById('results').style.display = 'none';
 }
 
@@ -165,9 +171,39 @@ function bfs(blocked) {
   }
   return d;
 }
+function dijkstraPass() {   // structures are passable at a cost: barricades cheaper than turrets/generators, so zombies chew through walls first
+  const d = new Array(W * H).fill(INF), done = new Array(W * H).fill(false);
+  GOALS.forEach(g => { d[idx(g.c, g.r)] = 0; });
+  for (;;) {
+    let i = -1, best = INF;
+    for (let k = 0; k < d.length; k++) if (!done[k] && d[k] < best) { best = d[k]; i = k; }
+    if (i < 0) break; done[i] = true;
+    const c = i % W, r = (i / W) | 0;
+    for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nc = c + dc, nr = r + dr; if (!inB(nc, nr)) continue;
+      const ni = idx(nc, nr), t = terrain[ni]; if (t === T_WALL || t === T_HQ) continue;
+      const o = G.occ[ni], cost = o ? (o.type === 'barricade' ? CONFIG.wallCost : CONFIG.structCost) : 1;
+      if (d[i] + cost < d[ni]) d[ni] = d[i] + cost;
+    }
+  }
+  return d;
+}
 function recomputeField() {
   field = bfs(i => G.occ[i] !== null);
-  fieldIgnore = bfs(() => false);
+  fieldIgnore = dijkstraPass();
+}
+
+// ---------------- rocks (clearable mountains) ----------------
+let rockSel = null;
+function showRock(c, r) { hideSheet(); rockSel = { c, r }; $('rocksheet').style.display = 'block'; }
+function hideRock() { rockSel = null; const el = $('rocksheet'); if (el) el.style.display = 'none'; }
+function clearRock() {
+  if (!rockSel) return; const { c, r } = rockSel; if (!isRock(c, r)) { hideRock(); return; }
+  terrain[idx(c, r)] = T_OPEN; MAP.rocks = MAP.rocks.filter(([rc, rr]) => rc !== c || rr !== r);
+  G.supplies = Math.min(CONFIG.supplyCap, G.supplies + CONFIG.rockScrap);
+  addFx({ kind: 'shatter', x: c + 0.5, y: r + 0.5, t: 0.8, bits: Array.from({ length: 14 }, () => [(Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 1.2, 0.08 + Math.random() * 0.14, Math.random()]) });
+  addFx({ kind: 'sup', x: c + 0.5, y: r + 0.2, v: CONFIG.rockScrap, gen: true, t: 1.2 });
+  bgCache = null; hideRock(); recomputeField(); refreshTray(); toast('⛰ Rock cleared +' + CONFIG.rockScrap + ' ¤');
 }
 
 // ---------------- structures ----------------
@@ -209,9 +245,7 @@ function validate(type, c, r, free) {
   if (!free && G.supplies < def.cost) return { ok: false, reason: '¤̸ Not enough supplies' };
   if (!free && def.power > 0 && powerDraw() + def.power > powerCap()) return { ok: false, reason: '⚡ Not enough power' };
   for (const t of fp) if (enemyNear(t.c, t.r)) return { ok: false, reason: '☣ Enemy too close' };
-  const set = new Set(fp.map(t => idx(t.c, t.r)));
-  const d = bfs(i => G.occ[i] !== null || set.has(i));
-  for (const p of ENTRY) if (d[idx(p.c, p.r)] === INF) return { ok: false, reason: '🚧 Zombies need a path' };
+  // full enclosures allowed: sealed-out zombies chew through the walls (weighted pass-through field)
   return { ok: true };
 }
 let nextId = 1;
@@ -347,7 +381,8 @@ function updateEnemy(e, dt) {
   if (blocker && e.attackMode) {
     // stand at edge of current tile and hit the structure once per second
     e.atkT -= dt;
-    if (e.atkT <= 0) { e.atkT = 1; damageStruct(blocker, e.d.structDps || CONFIG.meleeDps, e); addFx({ kind: 'hit', x: best.c + 0.5, y: best.r + 0.5, t: 0.2 }); }
+    if (e.atkT <= 0) { e.atkT = 1; damageStruct(blocker, e.d.structDps || CONFIG.meleeDps, e); addFx({ kind: 'hit', x: best.c + 0.5, y: best.r + 0.5, t: 0.2 }); addFx({ kind: 'spark', x: (c + best.c) / 2 + 0.5, y: (r + best.r) / 2 + 0.5, t: 0.25, seed: Math.random() * 6 }); if (blocker.stats.reflect) addFx({ kind: 'reflect', x: e.x, y: e.y, t: 0.25 }); }
+    e.swing = 0.25;
     moveToward(e, c + 0.5 + (best.c - c) * 0.3, r + 0.5 + (best.r - r) * 0.3, enemySpeed(e) * dt);
     return;
   }
@@ -610,7 +645,7 @@ function buildBg() {
   ENTRY.forEach(p => { x.fillStyle = 'rgba(40,0,0,0.16)'; x.fillRect(px(p.c), py(p.r), TS, TS); });
   if (!MAP.entries) { x.strokeStyle = 'rgba(255,90,60,0.22)'; x.lineWidth = 1.5; x.setLineDash([6, 5]); x.strokeRect(px(1), py(1), TS * (W - 2), TS * (H - 2)); x.setLineDash([]); }
   // rock obstacles
-  (MAP.rocks || []).forEach(([rc, rr], k) => { const im = IMG['rock' + (k % 4)]; if (!im) { x.fillStyle = '#2a2622'; x.fillRect(px(rc), py(rr), TS, TS); return; }
+  (MAP.rocks || []).forEach(([rc, rr]) => { const k = ROCK_BASE.findIndex(([bc, br]) => bc === rc && br === rr); const im = IMG['rock' + (k % 4)]; if (!im) { x.fillStyle = '#2a2622'; x.fillRect(px(rc), py(rr), TS, TS); return; }
     const w2 = TS * 1.55, h2 = w2 * im.height / im.width; x.drawImage(im, px(rc + 0.5) - w2 / 2, py(rr + 0.62) - h2 * 0.6, w2, h2); });
   // soft edges on the rock block + vignette
   const B = MAP.block; if (B) { x.strokeStyle = 'rgba(0,0,0,0.55)'; x.lineWidth = 3; x.strokeRect(px(B.c), py(B.r), TS * B.w, TS * B.h);
@@ -692,9 +727,22 @@ function draw() {
     } else if (f.kind === 'sup') { ctx.globalAlpha = Math.min(1, k * 2.5); ctx.font = 'bold ' + Math.round(TS * (f.big ? 0.62 : 0.46)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       const ty = py(f.y) - TS * (0.5 + (1 - k) * 0.8); ctx.lineWidth = 3; ctx.strokeStyle = '#000c'; ctx.strokeText('+' + f.v + ' ¤', px(f.x), ty); ctx.fillStyle = f.gen ? '#ffe27a' : '#ffb347'; ctx.fillText('+' + f.v + ' ¤', px(f.x), ty); ctx.globalAlpha = 1;
     } else if (f.kind === 'biocollect') { ctx.globalAlpha = k; ctx.strokeStyle = '#7dffb0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px(f.x), py(f.y), TS * (0.6 + (1 - k) * 1.0), 0, 7); ctx.stroke(); glow(px(f.x), py(f.y), TS * 1.2, 'rgba(120,255,160,' + 0.35 * k + ')', 'rgba(61,220,132,0)');
+    } else if (f.kind === 'spark') { ctx.globalAlpha = k; ctx.strokeStyle = '#ffe08a'; ctx.lineWidth = 1.6;
+      for (let n = 0; n < 5; n++) { const a = f.seed + n * 1.256, r0 = TS * 0.08, r1 = TS * (0.2 + 0.25 * (1 - k)); ctx.beginPath(); ctx.moveTo(px(f.x) + Math.cos(a) * r0, py(f.y) + Math.sin(a) * r0); ctx.lineTo(px(f.x) + Math.cos(a) * r1, py(f.y) + Math.sin(a) * r1); ctx.stroke(); }
+      glow(px(f.x), py(f.y), TS * 0.3, 'rgba(255,230,150,0.9)', 'rgba(255,140,0,0)');
+    } else if (f.kind === 'reflect') { ctx.globalAlpha = k; ctx.strokeStyle = '#9ff3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(px(f.x), py(f.y), TS * (0.25 + 0.3 * (1 - k)), 0, 7); ctx.stroke();
+    } else if (f.kind === 'shatter') { const pr = 1 - k;
+      ctx.globalAlpha = k * 0.7; glow(px(f.x), py(f.y), TS * (0.6 + pr * 0.9), 'rgba(190,170,140,0.7)', 'rgba(120,100,80,0)');
+      f.bits.forEach(([dx, dy, sz, q]) => { const bx = px(f.x + dx * pr * 1.2), by = py(f.y + dy * pr * 1.2) - Math.sin(pr * Math.PI) * TS * 0.5 * (0.5 + q);
+        ctx.globalAlpha = Math.min(1, k * 1.5); ctx.fillStyle = q > 0.5 ? '#8a7a66' : '#5a4e42'; ctx.save(); ctx.translate(bx, by); ctx.rotate(pr * 6 * (q - 0.5) * 4); ctx.fillRect(-TS * sz / 2, -TS * sz / 2, TS * sz, TS * sz * 0.8); ctx.restore(); });
     } else if (f.kind === 'breach') { ctx.globalAlpha = k; glow(px(f.x), py(f.y), TS * (1.6 - k), 'rgba(255,60,60,0.9)', 'rgba(255,0,0,0)'); }
     ctx.globalAlpha = 1;
   });
+  if (rockSel) { const x0 = px(rockSel.c), y0 = py(rockSel.r), p = 0.5 + 0.5 * Math.sin(G.time * 6);
+    ctx.fillStyle = 'rgba(255,210,63,' + (0.12 + 0.1 * p) + ')'; ctx.fillRect(x0, y0, TS, TS);
+    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3; ctx.strokeRect(x0 + 1.5, y0 + 1.5, TS - 3, TS - 3);
+    ctx.strokeStyle = 'rgba(255,240,180,0.9)'; ctx.lineWidth = 2; const L = TS * 0.22;
+    [[x0, y0, 1, 1], [x0 + TS, y0, -1, 1], [x0, y0 + TS, 1, -1], [x0 + TS, y0 + TS, -1, -1]].forEach(([ax, ay, sx, sy]) => { ctx.beginPath(); ctx.moveTo(ax + sx * L, ay); ctx.lineTo(ax, ay); ctx.lineTo(ax, ay + sy * L); ctx.stroke(); }); }
   if (ghost) drawGhost();
   if (abilityMode && hoverTile) {
     ctx.strokeStyle = '#3ddc84'; ctx.lineWidth = 2;
@@ -851,12 +899,12 @@ function buildTray() {
   document.querySelectorAll('.ab').forEach(b => b.onclick = () => selectAbility(b.dataset.a));
 }
 function selectBuild(t) {
-  abilityMode = null; hideSheet();
+  abilityMode = null; hideSheet(); hideRock();
   buildType = buildType === t ? null : t; ghost = null; hideConfirm(); refreshTray();
   if (buildType) toast(`Drag or tap a tile to place ${CONFIG.structures[t].name}`);
 }
 function selectAbility(k) {
-  hideSheet(); buildType = null; ghost = null; hideConfirm(); hideSheet();
+  hideSheet(); hideRock(); buildType = null; ghost = null; hideConfirm(); hideSheet();
   const a = CONFIG.abilities[k];
   if (G.biomass < a.cost) { toast('☣ Not enough biomass — tap green drops'); return; }
   if (k === 'surge') { castAbility('surge'); abilityMode = null; refreshTray(); return; }
@@ -932,6 +980,8 @@ $('bSell').onclick = () => { const s = sel; G.supplies += Math.floor(s.invested 
 const PRIOS = ['FIRST', 'STRONGEST', 'CLOSEST-HQ', 'SPITTERS'];
 $('bTgt').onclick = () => { sel.priority = PRIOS[(PRIOS.indexOf(sel.priority) + 1) % PRIOS.length]; updateSheet(); };
 $('bClose').onclick = hideSheet;
+$('bRockClose').onclick = hideRock;
+$('bClear').onclick = clearRock;
 $('btnStart').onclick = () => startWave();
 $('bAgain').onclick = () => newGame();
 $('bAuto').onclick = () => { G.autoCollect = !G.autoCollect; $('bAuto').textContent = 'AUTO ☣ ' + (G.autoCollect ? 'ON' : 'OFF'); $('bAuto').classList.toggle('off', !G.autoCollect); toast(G.autoCollect ? '☣ Biomass auto-collect ON' : '☣ Auto-collect OFF — tap drops to collect'); };
@@ -988,7 +1038,7 @@ cv.addEventListener('pointerup', e => {
   const t = toTile(e, false);
   // double-tap: toggle 1x <-> 2x at the tapped point (not while placing a tower / aiming an ability)
   const nowT = performance.now(), v0 = vpt(e);
-  const onStruct = inB(t.c, t.r) && G.occ[idx(t.c, t.r)];
+  const onStruct = inB(t.c, t.r) && (G.occ[idx(t.c, t.r)] || isRock(t.c, t.r));
   if (!d.moved && !buildType && !abilityMode && !onStruct) {
     if (lastTap && nowT - lastTap.t < 300 && Math.hypot(v0.x - lastTap.x, v0.y - lastTap.y) < 30) { lastTap = null; camTarget(zoomed() ? 1 : 2, v0.x, v0.y); return; }
     lastTap = { t: nowT, x: v0.x, y: v0.y };
@@ -1011,7 +1061,7 @@ cv.addEventListener('pointerup', e => {
   }
   if (collectAt(t)) return;
   const s = inB(t.c, t.r) && G.occ[idx(t.c, t.r)];
-  if (s) showSheet(s); else hideSheet();
+  if (s) { hideRock(); showSheet(s); } else if (inB(t.c, t.r) && isRock(t.c, t.r)) showRock(t.c, t.r); else { hideSheet(); hideRock(); }
 });
 // mouse wheel / trackpad-pinch zoom
 cv.addEventListener('wheel', e => { e.preventDefault(); CAM.anim = null; lastWheel = performance.now(); const p = vpt(e); zoomAt(CAM.z * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), p.x, p.y); if (buildType && ghost) showConfirm(); }, { passive: false });
@@ -1029,7 +1079,7 @@ function collectAt(t) {
   hits.forEach(d => { G.biomass = Math.min(CONFIG.biomassCap, G.biomass + d.v); d.t = 0; });
   G.drops = G.drops.filter(d => d.t > 0); refreshTray(); return true;
 }
-window.addEventListener('keydown', e => { if (e.key === 'Escape') { buildType = null; abilityMode = null; ghost = null; hideConfirm(); hideSheet(); refreshTray(); } if (e.key === 'Enter' && ghost) confirmGhost(); });
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { buildType = null; abilityMode = null; ghost = null; hideConfirm(); hideSheet(); hideRock(); refreshTray(); } if (e.key === 'Enter' && ghost) confirmGhost(); });
 
 // HUD
 function updateHUD() {
@@ -1075,4 +1125,4 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 200));
 buildTray(); newGame(); resize(); loadArt();
 requestAnimationFrame(frame);
 // test/debug hooks
-window.OP = { waveEdges, ENTRY, get CAM() { return { z: CAM.z, TS, OX, OY, baseTS: CAM.baseTS }; }, MAP, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };
+window.OP = { isRock, clearRock, showRock, get rockSel() { return rockSel; }, get field() { return field; }, get fieldPass() { return fieldIgnore; }, waveEdges, ENTRY, get CAM() { return { z: CAM.z, TS, OX, OY, baseTS: CAM.baseTS }; }, MAP, CONFIG, get G() { return G; }, place, validate, startWave, update, castAbility, newGame, collectAt };

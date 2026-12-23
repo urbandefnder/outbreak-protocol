@@ -111,3 +111,12 @@ html,body{overscroll-behavior:none;-webkit-touch-callout:none;position:fixed;ins
 #bAuto{flex:0 0 auto;margin:4px 6px 4px 0;padding:0 8px;min-height:46px;background:#16352a;border:1px solid #2f5c40;border-radius:6px;color:var(--glow);font-size:10px;font-weight:800;letter-spacing:.5px}
 #bAuto.off{color:#8a9a90;border-color:#3a4a3e;background:#151b22}
 #sheet{bottom:var(--abh,54px);min-height:0}
+
+/* clearable rock inspector */
+#rocksheet{position:absolute;left:0;right:0;bottom:var(--abh,54px);background:linear-gradient(#1a222b,#10151b);border-top:3px solid #ffd23f;border-radius:8px 8px 0 0;box-shadow:0 -6px 16px #000a;padding:8px 10px;display:none;z-index:6}
+#rocksheet .shead{display:flex;justify-content:space-between;align-items:center}
+#rocksheet .shead span,#rockstats{font-size:11px;color:#c9b98a}
+#rockstats{margin:4px 0 6px}
+#rocksheet .sgrid{display:grid;grid-template-columns:1fr;gap:6px}
+#bClear{min-height:44px;font-weight:800;background:#4a3a12;border:1px solid #ffd23f;color:#ffe9a0;border-radius:6px}
+#bRockClose{margin-top:6px;width:100%;min-height:34px}
